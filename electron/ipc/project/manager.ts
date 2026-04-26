@@ -12,6 +12,9 @@ import {
 	RECENT_PROJECTS_FILE,
 	MAX_RECENT_PROJECTS,
 	RECORDINGS_SETTINGS_FILE,
+	AUTOSAVE_DIRECTORY_NAME,
+	AUTOSAVE_FILE_EXTENSION,
+	MAX_AUTOSAVE_FILES,
 } from "../constants";
 import type { ProjectLibraryEntry, RecordingSessionData } from "../types";
 import {
@@ -353,5 +356,216 @@ export async function loadProjectFromPath(projectPath: string) {
 export function isTrustedProjectPath(filePath?: string | null): boolean {
 	if (!filePath || !currentProjectPath) return false;
 	return normalizePath(filePath) === normalizePath(currentProjectPath);
+}
+
+export function getAutosaveDir(): string {
+	return path.join(USER_DATA_PATH, AUTOSAVE_DIRECTORY_NAME);
+}
+
+function hasAutosaveFileExtension(fileName: string): boolean {
+	return fileName.endsWith(`.${AUTOSAVE_FILE_EXTENSION}`);
+}
+
+export interface AutosaveFileInfo {
+	path: string;
+	name: string;
+	updatedAt: number;
+	originalProjectName?: string;
+	videoPath?: string;
+}
+
+export async function listAutosaveFiles(): Promise<AutosaveFileInfo[]> {
+	const autosaveDir = getAutosaveDir();
+	const files: AutosaveFileInfo[] = [];
+
+	try {
+		const dirExists = existsSync(autosaveDir);
+		if (!dirExists) {
+			return files;
+		}
+
+		const entries = await fs.readdir(autosaveDir, { withFileTypes: true });
+
+		for (const entry of entries) {
+			if (entry.isFile() && hasAutosaveFileExtension(entry.name)) {
+				const filePath = path.join(autosaveDir, entry.name);
+				try {
+					const stats = await fs.stat(filePath);
+
+					let originalProjectName: string | undefined;
+					let videoPath: string | undefined;
+
+					try {
+						const content = await fs.readFile(filePath, "utf-8");
+						const data = JSON.parse(content) as Record<string, unknown>;
+
+						if (typeof data.originalProjectName === "string") {
+							originalProjectName = data.originalProjectName;
+						} else if (typeof data.videoPath === "string") {
+							originalProjectName = path.basename(
+								data.videoPath,
+								path.extname(data.videoPath),
+							);
+						}
+
+						if (typeof data.videoPath === "string") {
+							videoPath = data.videoPath;
+						}
+					} catch {
+					}
+
+					files.push({
+						path: filePath,
+						name: entry.name,
+						updatedAt: stats.mtimeMs,
+						originalProjectName,
+						videoPath,
+					});
+				} catch {
+					console.warn(`Failed to read autosave file: ${filePath}`);
+				}
+			}
+		}
+
+		files.sort((a, b) => b.updatedAt - a.updatedAt);
+	} catch (error) {
+		console.warn("Failed to list autosave files:", error);
+	}
+
+	return files;
+}
+
+export async function saveAutosaveFile(
+	projectData: unknown,
+	originalProjectPath?: string | null,
+): Promise<{ success: boolean; path?: string; error?: string }> {
+	try {
+		const autosaveDir = getAutosaveDir();
+
+		const dirExists = existsSync(autosaveDir);
+		if (!dirExists) {
+			await fs.mkdir(autosaveDir, { recursive: true });
+		}
+
+		const timestamp = Date.now();
+		let originalProjectName: string | undefined;
+
+		if (originalProjectPath) {
+			originalProjectName = path.basename(
+				originalProjectPath,
+				`.${PROJECT_FILE_EXTENSION}`,
+			);
+		}
+
+		const projectObj = projectData as Record<string, unknown>;
+		const saveData = {
+			...projectObj,
+			autosaveTimestamp: timestamp,
+			originalProjectPath: originalProjectPath || null,
+			originalProjectName: originalProjectName || null,
+		};
+
+		const fileName = originalProjectName
+			? `${originalProjectName}-${timestamp}.${AUTOSAVE_FILE_EXTENSION}`
+			: `autosave-${timestamp}.${AUTOSAVE_FILE_EXTENSION}`;
+
+		const filePath = path.join(autosaveDir, fileName);
+
+		await fs.writeFile(filePath, JSON.stringify(saveData, null, 2), "utf-8");
+
+		const existingFiles = await listAutosaveFiles();
+		if (existingFiles.length > MAX_AUTOSAVE_FILES) {
+			const filesToDelete = existingFiles.slice(MAX_AUTOSAVE_FILES);
+			for (const file of filesToDelete) {
+				try {
+					await fs.unlink(file.path);
+				} catch (error) {
+					console.warn(`Failed to delete old autosave file: ${file.path}`, error);
+				}
+			}
+		}
+
+		return { success: true, path: filePath };
+	} catch (error) {
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		return { success: false, error: errorMessage };
+	}
+}
+
+export async function loadAutosaveFile(filePath: string): Promise<{
+	success: boolean;
+	project?: unknown;
+	error?: string;
+}> {
+	try {
+		const normalizedPath = normalizePath(filePath);
+		const autosaveDir = getAutosaveDir();
+
+		if (!normalizedPath.startsWith(autosaveDir)) {
+			return {
+				success: false,
+				error: "Invalid autosave file path - not in autosave directory",
+			};
+		}
+
+		if (!hasAutosaveFileExtension(normalizedPath)) {
+			return {
+				success: false,
+				error: "Invalid autosave file extension",
+			};
+		}
+
+		const content = await fs.readFile(normalizedPath, "utf-8");
+		const data = JSON.parse(content);
+
+		return { success: true, project: data };
+	} catch (error) {
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		return { success: false, error: errorMessage };
+	}
+}
+
+export async function deleteAutosaveFile(
+	filePath: string,
+): Promise<{ success: boolean; error?: string }> {
+	try {
+		const normalizedPath = normalizePath(filePath);
+		const autosaveDir = getAutosaveDir();
+
+		if (!normalizedPath.startsWith(autosaveDir)) {
+			return {
+				success: false,
+				error: "Invalid autosave file path - not in autosave directory",
+			};
+		}
+
+		await fs.unlink(normalizedPath);
+		return { success: true };
+	} catch (error) {
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		return { success: false, error: errorMessage };
+	}
+}
+
+export async function deleteAllAutosaveFiles(): Promise<{
+	success: boolean;
+	error?: string;
+}> {
+	try {
+		const files = await listAutosaveFiles();
+
+		for (const file of files) {
+			try {
+				await fs.unlink(file.path);
+			} catch (error) {
+				console.warn(`Failed to delete autosave file: ${file.path}`, error);
+			}
+		}
+
+		return { success: true };
+	} catch (error) {
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		return { success: false, error: errorMessage };
+	}
 }
 
