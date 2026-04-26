@@ -33,6 +33,12 @@ import {
 	listProjectLibraryEntries,
 	loadProjectFromPath,
 	isTrustedProjectPath,
+	getAutosaveDir,
+	listAutosaveFiles,
+	saveAutosaveFile,
+	loadAutosaveFile,
+	deleteAutosaveFile,
+	deleteAllAutosaveFiles,
 } from "../project/manager";
 import { persistRecordingSessionManifest, resolveRecordingSession } from "../project/session";
 
@@ -396,6 +402,52 @@ export function registerProjectHandlers() {
       return { success: false as const };
     }
     return { success: true as const, url: buildMediaUrl(baseUrl, resolved) };
+  });
+
+  ipcMain.handle('get-autosave-directory', async () => {
+    try {
+      return {
+        success: true,
+        path: await getAutosaveDir(),
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: String(error),
+      };
+    }
+  });
+
+  ipcMain.handle('list-autosave-files', async () => {
+    try {
+      const files = await listAutosaveFiles();
+      return {
+        success: true,
+        files,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        files: [],
+        error: String(error),
+      };
+    }
+  });
+
+  ipcMain.handle('save-autosave-file', async (_, projectData: unknown, originalProjectPath?: string | null) => {
+    return await saveAutosaveFile(projectData, originalProjectPath);
+  });
+
+  ipcMain.handle('load-autosave-file', async (_, filePath: string) => {
+    return await loadAutosaveFile(filePath);
+  });
+
+  ipcMain.handle('delete-autosave-file', async (_, filePath: string) => {
+    return await deleteAutosaveFile(filePath);
+  });
+
+  ipcMain.handle('delete-all-autosave-files', async () => {
+    return await deleteAllAutosaveFiles();
   });
 
 }

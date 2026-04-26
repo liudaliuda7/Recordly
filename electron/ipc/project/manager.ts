@@ -12,6 +12,9 @@ import {
 	RECENT_PROJECTS_FILE,
 	MAX_RECENT_PROJECTS,
 	RECORDINGS_SETTINGS_FILE,
+	AUTOSAVE_DIRECTORY_NAME,
+	AUTOSAVE_FILE_EXTENSION,
+	MAX_AUTOSAVE_FILES,
 } from "../constants";
 import type { ProjectLibraryEntry, RecordingSessionData } from "../types";
 import {
@@ -353,5 +356,199 @@ export async function loadProjectFromPath(projectPath: string) {
 export function isTrustedProjectPath(filePath?: string | null): boolean {
 	if (!filePath || !currentProjectPath) return false;
 	return normalizePath(filePath) === normalizePath(currentProjectPath);
+}
+
+export async function getAutosaveDir() {
+	const autosaveDir = path.join(USER_DATA_PATH, AUTOSAVE_DIRECTORY_NAME);
+	await fs.mkdir(autosaveDir, { recursive: true });
+	return autosaveDir;
+}
+
+export function hasAutosaveFileExtension(filePath: string) {
+	const extension = path.extname(filePath).replace(/^\./, "").toLowerCase();
+	return extension === AUTOSAVE_FILE_EXTENSION;
+}
+
+export interface AutosaveFileInfo {
+	path: string;
+	name: string;
+	updatedAt: number;
+	originalProjectName?: string;
+	videoPath?: string;
+}
+
+export async function listAutosaveFiles(): Promise<AutosaveFileInfo[]> {
+	const autosaveDir = await getAutosaveDir();
+	const files: AutosaveFileInfo[] = [];
+
+	try {
+		const entries = await fs.readdir(autosaveDir, { withFileTypes: true });
+		for (const entry of entries) {
+			if (!entry.isFile()) continue;
+
+			const entryPath = path.join(autosaveDir, entry.name);
+			if (!hasAutosaveFileExtension(entryPath)) continue;
+
+			try {
+				const stats = await fs.stat(entryPath);
+				let originalProjectName: string | undefined;
+				let videoPath: string | undefined;
+
+				try {
+					const content = await fs.readFile(entryPath, "utf-8");
+					const parsed = JSON.parse(content) as {
+						originalProjectName?: string;
+						videoPath?: string;
+					};
+					originalProjectName = parsed.originalProjectName;
+					videoPath = parsed.videoPath;
+				} catch {
+					// 忽略解析错误
+				}
+
+				files.push({
+					path: entryPath,
+					name: entry.name.replace(`.${AUTOSAVE_FILE_EXTENSION}`, ""),
+					updatedAt: stats.mtimeMs,
+					originalProjectName,
+					videoPath,
+				});
+			} catch {
+				// 忽略无法读取的文件
+			}
+		}
+	} catch {
+		// 忽略目录读取失败
+	}
+
+	return files.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function saveAutosaveFile(
+	projectData: unknown,
+	originalProjectPath?: string | null,
+): Promise<{ success: boolean; path?: string; error?: string }> {
+	try {
+		const autosaveDir = await getAutosaveDir();
+		const now = Date.now();
+
+		const projectObj = projectData as Record<string, unknown>;
+		const autosaveData = {
+			...projectObj,
+			autosaveTimestamp: now,
+			originalProjectPath: originalProjectPath || null,
+			originalProjectName: originalProjectPath
+				? path.basename(originalProjectPath).replace(/\.[^.]+$/, "")
+				: null,
+		};
+
+		let baseName = "untitled";
+		if (originalProjectPath) {
+			baseName = path.basename(originalProjectPath).replace(/\.[^.]+$/, "");
+		} else if (typeof projectObj.videoPath === "string" && projectObj.videoPath) {
+			baseName = path
+				.basename(projectObj.videoPath)
+				.replace(/\.[^.]+$/, "");
+		}
+
+		const safeBaseName = baseName.replace(/[^a-zA-Z0-9-_]/g, "_");
+		const fileName = `${safeBaseName}-${now}.${AUTOSAVE_FILE_EXTENSION}`;
+		const filePath = path.join(autosaveDir, fileName);
+
+		await fs.writeFile(filePath, JSON.stringify(autosaveData, null, 2), "utf-8");
+
+		const existingFiles = await listAutosaveFiles();
+		if (existingFiles.length > MAX_AUTOSAVE_FILES) {
+			const filesToDelete = existingFiles.slice(MAX_AUTOSAVE_FILES);
+			for (const file of filesToDelete) {
+				await fs.unlink(file.path).catch(() => {});
+			}
+		}
+
+		return { success: true, path: filePath };
+	} catch (error) {
+		console.error("Failed to save autosave file:", error);
+		return {
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+export async function loadAutosaveFile(
+	filePath: string,
+): Promise<
+	| { success: true; project: unknown; originalProjectPath?: string; autosaveTimestamp: number }
+	| { success: false; error: string }
+> {
+	try {
+		const normalizedPath = normalizePath(filePath);
+		const autosaveDir = await getAutosaveDir();
+
+		if (!isPathInsideDirectory(normalizedPath, autosaveDir)) {
+			return { success: false, error: "Invalid autosave file path" };
+		}
+
+		const content = await fs.readFile(normalizedPath, "utf-8");
+		const parsed = JSON.parse(content) as Record<string, unknown>;
+
+		const autosaveTimestamp =
+			typeof parsed.autosaveTimestamp === "number" ? parsed.autosaveTimestamp : Date.now();
+		const originalProjectPath =
+			typeof parsed.originalProjectPath === "string" ? parsed.originalProjectPath : undefined;
+
+		const {
+			autosaveTimestamp: _ts,
+			originalProjectPath: _opp,
+			originalProjectName: _opn,
+			...projectData
+		} = parsed;
+
+		return {
+			success: true,
+			project: projectData,
+			originalProjectPath,
+			autosaveTimestamp,
+		};
+	} catch (error) {
+		return {
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+export async function deleteAutosaveFile(filePath: string): Promise<{ success: boolean; error?: string }> {
+	try {
+		const normalizedPath = normalizePath(filePath);
+		const autosaveDir = await getAutosaveDir();
+
+		if (!isPathInsideDirectory(normalizedPath, autosaveDir)) {
+			return { success: false, error: "Invalid autosave file path" };
+		}
+
+		await fs.unlink(normalizedPath);
+		return { success: true };
+	} catch (error) {
+		return {
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+export async function deleteAllAutosaveFiles(): Promise<{ success: boolean; error?: string }> {
+	try {
+		const files = await listAutosaveFiles();
+		for (const file of files) {
+			await fs.unlink(file.path).catch(() => {});
+		}
+		return { success: true };
+	} catch (error) {
+		return {
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
 }
 

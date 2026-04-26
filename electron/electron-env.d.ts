@@ -514,6 +514,29 @@ interface Window {
 			status: RendererMarketplaceReviewStatus,
 			notes?: string,
 		) => Promise<{ success: boolean; error?: string }>;
+		getAutosaveDirectory: () => Promise<{ success: boolean; path?: string; error?: string }>;
+		listAutosaveFiles: () => Promise<{
+			success: boolean;
+			files: Array<{
+				path: string;
+				name: string;
+				updatedAt: number;
+				originalProjectName?: string;
+				videoPath?: string;
+			}>;
+			error?: string;
+		}>;
+		saveAutosaveFile: (
+			projectData: unknown,
+			originalProjectPath?: string | null,
+		) => Promise<{ success: boolean; path?: string; error?: string }>;
+		loadAutosaveFile: (filePath: string) => Promise<{
+			success: boolean;
+			project?: unknown;
+			error?: string;
+		}>;
+		deleteAutosaveFile: (filePath: string) => Promise<{ success: boolean; error?: string }>;
+		deleteAllAutosaveFiles: () => Promise<{ success: boolean; error?: string }>;
 	};
 }
 

@@ -99,6 +99,9 @@ const PhSettings = (props: { className?: string; weight?: "fill" | "regular" }) 
 
 import { extensionHost } from "@/lib/extensions";
 import { resolveAutoCaptionSourcePath } from "./autoCaptionSource";
+import AutosaveRecoveryDialog, {
+	type AutosaveFileInfo,
+} from "./AutosaveRecoveryDialog";
 import { CropControl } from "./CropControl";
 import { ExportSettingsMenu } from "./ExportSettingsMenu";
 import ExtensionManager from "./ExtensionManager";
@@ -627,6 +630,9 @@ export default function VideoEditor() {
 	const [isPreviewReady, setIsPreviewReady] = useState(false);
 	const [autoSuggestZoomsTrigger, setAutoSuggestZoomsTrigger] = useState(0);
 	const headerLeftControlsPaddingClass = appPlatform === "darwin" ? "pl-[76px]" : "";
+	const [autosaveFiles, setAutosaveFiles] = useState<AutosaveFileInfo[]>([]);
+	const [autosaveRecoveryOpen, setAutosaveRecoveryOpen] = useState(false);
+	const hasCheckedAutosaveFilesRef = useRef(false);
 
 	const videoPlaybackRef = useRef<VideoPlaybackRef>(null);
 	const projectBrowserTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -2158,6 +2164,128 @@ export default function VideoEditor() {
 	useEffect(() => {
 		window.electronAPI.setHasUnsavedChanges(hasUnsavedChanges);
 	}, [hasUnsavedChanges]);
+
+	const AUTOSAVE_INTERVAL_MS = 30 * 1000;
+
+	useEffect(() => {
+		let autosaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+		async function performAutosave() {
+			if (!currentSourcePath || !hasUnsavedChanges) {
+				return;
+			}
+
+			try {
+				const projectData =
+					currentProjectSnapshot?.videoPath === currentSourcePath
+						? currentProjectSnapshot
+						: createProjectData(currentSourcePath, currentPersistedEditorState);
+
+				const result = await window.electronAPI.saveAutosaveFile(
+					projectData,
+					currentProjectPath,
+				);
+
+				if (result.success) {
+					console.log("Auto-saved project to:", result.path);
+				} else {
+					console.warn("Auto-save failed:", result.error);
+				}
+			} catch (error) {
+				console.warn("Auto-save error:", error);
+			}
+		}
+
+		function scheduleNextAutosave() {
+			if (autosaveTimeoutId) {
+				clearTimeout(autosaveTimeoutId);
+			}
+			autosaveTimeoutId = setTimeout(() => {
+				void performAutosave().then(scheduleNextAutosave);
+			}, AUTOSAVE_INTERVAL_MS);
+		}
+
+		if (currentSourcePath) {
+			scheduleNextAutosave();
+		}
+
+		return () => {
+			if (autosaveTimeoutId) {
+				clearTimeout(autosaveTimeoutId);
+			}
+		};
+	}, [
+		currentSourcePath,
+		hasUnsavedChanges,
+		currentProjectPath,
+		currentProjectSnapshot,
+		currentPersistedEditorState,
+	]);
+
+	useEffect(() => {
+		if (hasCheckedAutosaveFilesRef.current || loading) {
+			return;
+		}
+
+		hasCheckedAutosaveFilesRef.current = true;
+
+		async function checkAutosaveFiles() {
+			try {
+				const result = await window.electronAPI.listAutosaveFiles();
+				if (result.success && result.files.length > 0) {
+					setAutosaveFiles(result.files);
+					setAutosaveRecoveryOpen(true);
+				}
+			} catch (error) {
+				console.warn("Failed to check autosave files:", error);
+			}
+		}
+
+		void checkAutosaveFiles();
+	}, [loading]);
+
+	const handleRestoreAutosave = useCallback(
+		async (filePath: string) => {
+			try {
+				const result = await window.electronAPI.loadAutosaveFile(filePath);
+				if (!result.success || !result.project) {
+					toast.error(
+						result.error || "Failed to load autosave file. The file may be corrupted.",
+					);
+					return;
+				}
+
+				const restored = await applyLoadedProject(result.project, null);
+				if (restored) {
+					setAutosaveRecoveryOpen(false);
+					setAutosaveFiles([]);
+					toast.success("Auto-saved project restored successfully.");
+
+					await window.electronAPI.deleteAutosaveFile(filePath);
+				}
+			} catch (error) {
+				console.error("Failed to restore autosave:", error);
+				toast.error("Failed to restore auto-saved project.");
+			}
+		},
+		[applyLoadedProject],
+	);
+
+	const handleIgnoreAutosave = useCallback(() => {
+		setAutosaveRecoveryOpen(false);
+		setAutosaveFiles([]);
+	}, []);
+
+	const handleDeleteAutosave = useCallback(async (filePath: string) => {
+		try {
+			await window.electronAPI.deleteAutosaveFile(filePath);
+			setAutosaveFiles((prev) => prev.filter((f) => f.path !== filePath));
+			toast.success("Auto-save file deleted.");
+		} catch (error) {
+			console.error("Failed to delete autosave file:", error);
+			toast.error("Failed to delete auto-save file.");
+		}
+	}, []);
 
 	useEffect(() => {
 		const cleanup = window.electronAPI.onRequestSaveBeforeClose(async () => {
@@ -5272,6 +5400,15 @@ export default function VideoEditor() {
 			) : null}
 
 			{projectBrowser}
+
+			<AutosaveRecoveryDialog
+				open={autosaveRecoveryOpen}
+				onOpenChange={setAutosaveRecoveryOpen}
+				autosaveFiles={autosaveFiles}
+				onRestore={handleRestoreAutosave}
+				onIgnore={handleIgnoreAutosave}
+				onDelete={handleDeleteAutosave}
+			/>
 
 			<Toaster className="pointer-events-auto" />
 		</div>

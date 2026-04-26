@@ -600,4 +600,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.invoke("extensions:reviews-list", params),
 	extensionsReviewUpdate: (reviewId: string, status: string, notes?: string) =>
 		ipcRenderer.invoke("extensions:review-update", reviewId, status, notes),
+
+	// ── Autosave ────────────────────────────────────────────────────────
+	getAutosaveDirectory: () => ipcRenderer.invoke("get-autosave-directory"),
+	listAutosaveFiles: () => ipcRenderer.invoke("list-autosave-files"),
+	saveAutosaveFile: (projectData: unknown, originalProjectPath?: string | null) =>
+		ipcRenderer.invoke("save-autosave-file", projectData, originalProjectPath),
+	loadAutosaveFile: (filePath: string) => ipcRenderer.invoke("load-autosave-file", filePath),
+	deleteAutosaveFile: (filePath: string) => ipcRenderer.invoke("delete-autosave-file", filePath),
+	deleteAllAutosaveFiles: () => ipcRenderer.invoke("delete-all-autosave-files"),
 });
